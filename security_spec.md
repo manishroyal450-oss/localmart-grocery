@@ -7,6 +7,7 @@
 4. Only verified Cafe Admins (`manishroyal450@gmail.com` with `email_verified == true` or document in `/admins/{uid}`) can list all orders, update `status` (`'pending'` | `'confirmed'`) + `updatedAt`, and delete stored orders (`cafeOrders/{orderId}`).
 5. Customer PII (`email`, `contactNumber`, `address`) is isolated into `/users/{userId}/private/contact` gated by parent `/users/{userId}` ownership (`get()` + `exists()`), never readable by other customers.
 6. Every `createdAt` and `updatedAt` timestamp MUST equal `request.time`.
+7. Public menu items in `/customMenuItems/{itemId}` contain zero PII and can be read publicly for menu rendering, while `create`, `update`, and `delete` are strictly locked to verified Cafe Admins (`isAdmin()`) with strict `isValidCustomMenuItem()` schema validation.
 
 ## 2. The "Dirty Dozen" Attack Payloads (Expected: PERMISSION_DENIED)
 1. **Unauthenticated Order Write**: `auth = null` creating `cafeOrders/FFC-100001` -> Denied (Master Gate & Auth).

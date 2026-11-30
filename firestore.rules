@@ -144,6 +144,48 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCustomMenuItem(data) {
+      return data.keys().hasAll([
+          'itemId',
+          'category',
+          'name',
+          'halfPrice',
+          'mediumPrice',
+          'fullPrice',
+          'description',
+          'imageUrl',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'itemId',
+          'category',
+          'name',
+          'halfPrice',
+          'mediumPrice',
+          'fullPrice',
+          'description',
+          'imageUrl',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.itemId is string && data.itemId.size() >= 3 && data.itemId.size() <= 64
+        && data.itemId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.halfPrice is string && data.halfPrice.size() <= 16
+        && data.mediumPrice is string && data.mediumPrice.size() <= 16
+        && data.fullPrice is string && data.fullPrice.size() <= 16
+        && (data.halfPrice.size() > 0 || data.mediumPrice.size() > 0 || data.fullPrice.size() > 0)
+        && data.description is string && data.description.size() <= 300
+        && data.imageUrl is string && data.imageUrl.size() <= 250000
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ==================== COLLECTION RULES ====================
 
     // Customer Public Summary (Non-PII)
@@ -236,6 +278,39 @@ service cloud.firestore {
       allow get: if isVerified() && isValidId(adminId) && isOwner(adminId);
       allow list: if false;
       allow write: if false;
+    }
+
+    // Owner-Added Menu Items (Public Menu Catalog Read; Admin-Only Create/Update/Delete)
+    match /customMenuItems/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create: if isVerified()
+        && isValidId(itemId)
+        && isAdmin()
+        && isValidCustomMenuItem(incoming())
+        && incoming().itemId == itemId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(itemId)
+        && isAdmin()
+        && isValidCustomMenuItem(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category',
+          'name',
+          'halfPrice',
+          'mediumPrice',
+          'fullPrice',
+          'description',
+          'imageUrl',
+          'updatedAt'
+        ])
+        && incoming().itemId == existing().itemId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(itemId) && isAdmin();
     }
   }
 }

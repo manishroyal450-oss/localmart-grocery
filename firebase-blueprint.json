@@ -224,6 +224,87 @@
         }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "CustomMenuItem": {
+      "title": "CustomMenuItem",
+      "description": "Owner-added menu item from the Excel-style Menu Panel.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique menu item identifier matching document ID."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Menu category name."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Dish or item name."
+        },
+        "halfPrice": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional Half portion price."
+        },
+        "mediumPrice": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional Medium size price."
+        },
+        "fullPrice": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional Full portion price."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Dish description shown on the menu card."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 250000,
+          "description": "Uploaded compressed image data URL or external image URL."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin Firebase UID who created the item."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when item was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when item was last updated."
+        }
+      },
+      "required": [
+        "itemId",
+        "category",
+        "name",
+        "halfPrice",
+        "mediumPrice",
+        "fullPrice",
+        "description",
+        "imageUrl",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -242,6 +323,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Privileged Cafe Admin allowlist records."
+    },
+    "/customMenuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/CustomMenuItem" },
+      "description": "Public cafe menu items managed by Cafe Admin via Excel-style Menu Panel."
     }
   }
 }

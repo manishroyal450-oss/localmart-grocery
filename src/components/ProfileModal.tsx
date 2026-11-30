@@ -21,8 +21,6 @@ import {
   CheckCircle2,
   RefreshCw,
   ShoppingBag,
-  Cloud,
-  LogIn,
 } from 'lucide-react';
 import {
   UserProfile,
@@ -32,8 +30,6 @@ import {
   logoutUser,
   sendEmailOtp,
   verifyEmailOtp,
-  getRegisteredUsers,
-  saveCurrentUser,
   FIXED_PIN_CODE,
   GMAIL_REGEX,
   INDIA_COUNTRY_CODE,
@@ -45,14 +41,7 @@ import {
   CAFE_ORDERS_UPDATED_EVENT,
   fetchCustomerOrders,
   getLocalCustomerOrders,
-  mergeOrdersLists,
 } from '../services/cafeOrderAdminService';
-import { useFirebase } from '../context/FirebaseContext';
-import {
-  fetchUserProfileFromFirestore,
-  subscribeToCustomerOrdersFirestore,
-  syncUserProfileToFirestore,
-} from '../services/firestoreOrdersService';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -71,6 +60,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState<boolean>(false);
 
   // Sign up fields
   const [signUpData, setSignUpData] = useState({
@@ -109,56 +99,40 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [previewOtpHint, setPreviewOtpHint] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState<number>(0);
 
-  const {
-    firebaseUser,
-    isAuthReady,
-    firebaseLoading,
-    firebaseError,
-    signInWithGoogle,
-    signOutFirebase,
-  } = useFirebase();
-
-  // Customer's own dynamic live orders (strictly scoped to currentUser & firebaseUser)
-  const [localCustomerOrders, setLocalCustomerOrders] = useState<CafeAdminOrder[]>([]);
-  const [firestoreOrders, setFirestoreOrders] = useState<CafeAdminOrder[]>([]);
+  // Customer's own dynamic live orders (strictly scoped to currentUser via MongoDB)
+  const [myOrders, setMyOrders] = useState<CafeAdminOrder[]>([]);
   const [isLoadingOrders, setIsLoadingOrders] = useState<boolean>(false);
-
-  const myOrders = React.useMemo(
-    () => mergeOrdersLists(localCustomerOrders, firestoreOrders),
-    [localCustomerOrders, firestoreOrders]
-  );
 
   const loadMyOrders = useCallback(
     async (silent = false) => {
-      if (!currentUser && !firebaseUser?.uid) {
-        setLocalCustomerOrders([]);
+      if (!currentUser) {
+        setMyOrders([]);
         return;
       }
       if (!silent) setIsLoadingOrders(true);
       try {
-        const latest = await fetchCustomerOrders(currentUser, firebaseUser?.uid);
-        setLocalCustomerOrders(latest);
+        const latest = await fetchCustomerOrders(currentUser);
+        setMyOrders(latest);
       } finally {
         if (!silent) setIsLoadingOrders(false);
       }
     },
-    [currentUser, firebaseUser?.uid]
+    [currentUser]
   );
 
   useEffect(() => {
     if (!isOpen || !currentUser) {
       if (!currentUser) {
-        setLocalCustomerOrders([]);
-        setFirestoreOrders([]);
+        setMyOrders([]);
       }
       return;
     }
 
-    setLocalCustomerOrders(getLocalCustomerOrders(currentUser, firebaseUser?.uid));
+    setMyOrders(getLocalCustomerOrders(currentUser));
     loadMyOrders(false);
 
     const handleSync = () => {
-      setLocalCustomerOrders(getLocalCustomerOrders(currentUser, firebaseUser?.uid));
+      setMyOrders(getLocalCustomerOrders(currentUser));
       loadMyOrders(true);
     };
     window.addEventListener(CAFE_ORDERS_UPDATED_EVENT, handleSync);
@@ -170,27 +144,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       window.removeEventListener('storage', handleSync);
       window.clearInterval(pollTimer);
     };
-  }, [isOpen, currentUser, firebaseUser?.uid, loadMyOrders]);
-
-  // Real-time Firestore orders stream for authenticated Google user
-  useEffect(() => {
-    if (!isOpen || !currentUser || !isAuthReady || !firebaseUser?.emailVerified) {
-      if (!firebaseUser?.emailVerified) setFirestoreOrders([]);
-      return;
-    }
-
-    const unsubscribe = subscribeToCustomerOrdersFirestore(
-      firebaseUser.uid,
-      (orders) => {
-        setFirestoreOrders(orders);
-      },
-      (err) => {
-        console.warn('Profile Firestore orders stream warning:', err);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [isOpen, currentUser, isAuthReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
+  }, [isOpen, currentUser, loadMyOrders]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -208,7 +162,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         contactNumber: extractIndianTenDigits(currentUser.contactNumber),
         address: currentUser.address,
         pinCode: FIXED_PIN_CODE,
-        password: currentUser.password,
+        password: '',
       });
       setIsEditing(false);
     } else {
@@ -319,34 +273,29 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       }
     }
 
-    const res = registerUser({
-      ...signUpData,
-      email: normalizedEmail,
-      contactNumber: phoneCheck.formatted,
-      pinCode: FIXED_PIN_CODE,
-    });
-    if (!res.success) {
-      setErrorMsg(res.error || 'Sign up failed. Please check your inputs.');
-      return;
-    }
-
-    if (firebaseUser?.emailVerified) {
-      syncUserProfileToFirestore(firebaseUser, {
-        fullName: res.user!.fullName,
-        email: res.user!.email,
-        contactNumber: res.user!.contactNumber,
-        address: res.user!.address,
+    setIsSubmittingAuth(true);
+    try {
+      const res = await registerUser({
+        ...signUpData,
+        email: normalizedEmail,
+        contactNumber: phoneCheck.formatted,
         pinCode: FIXED_PIN_CODE,
-      }).catch((err) => console.warn('Firestore profile sync warning:', err));
-    }
+      });
+      if (!res.success || !res.user) {
+        setErrorMsg(res.error || 'Sign up failed. Please check your inputs.');
+        return;
+      }
 
-    setSuccessMsg('Account created successfully! Welcome to Friends 4 Ever Cafe.');
-    setTimeout(() => {
-      onAuthSuccess(res.user!);
-    }, 600);
+      setSuccessMsg('Account created & saved to MongoDB! Welcome to Friends 4 Ever Cafe.');
+      setTimeout(() => {
+        onAuthSuccess(res.user!);
+      }, 500);
+    } finally {
+      setIsSubmittingAuth(false);
+    }
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -357,19 +306,24 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       return;
     }
 
-    const res = loginUser(normalizedEmail, loginData.password);
-    if (!res.success) {
-      setErrorMsg(res.error || 'Login failed. Please check your email and 5-digit password.');
-      return;
-    }
+    setIsSubmittingAuth(true);
+    try {
+      const res = await loginUser(normalizedEmail, loginData.password);
+      if (!res.success || !res.user) {
+        setErrorMsg(res.error || 'Login failed. Please check your email and 5-digit password.');
+        return;
+      }
 
-    setSuccessMsg('Logged in successfully! Welcome back.');
-    setTimeout(() => {
-      onAuthSuccess(res.user!);
-    }, 500);
+      setSuccessMsg('Logged in successfully! Welcome back.');
+      setTimeout(() => {
+        onAuthSuccess(res.user!);
+      }, 400);
+    } finally {
+      setIsSubmittingAuth(false);
+    }
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return;
     setErrorMsg(null);
@@ -391,104 +345,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       return;
     }
 
-    const res = updateUserProfile(currentUser.id, {
-      ...editData,
-      email: normalizedEmail,
-      contactNumber: phoneCheck.formatted,
-      pinCode: FIXED_PIN_CODE,
-    });
-    if (!res.success) {
-      setErrorMsg(res.error || 'Failed to update profile.');
-      return;
-    }
-
-    if (firebaseUser?.emailVerified) {
-      syncUserProfileToFirestore(firebaseUser, {
-        fullName: res.user!.fullName,
-        email: res.user!.email,
-        contactNumber: res.user!.contactNumber,
-        address: res.user!.address,
-        pinCode: FIXED_PIN_CODE,
-      }).catch((err) => console.warn('Firestore profile update warning:', err));
-    }
-
-    setSuccessMsg('Profile updated successfully!');
-    setIsEditing(false);
-    onAuthSuccess(res.user!);
-  };
-
-  const handleGoogleSync = async () => {
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    const gUser = await signInWithGoogle();
-    if (!gUser) return;
-
-    const gEmail = (gUser.email || '').trim().toLowerCase();
-    if (!GMAIL_REGEX.test(gEmail)) {
-      setErrorMsg('Email address ke end me @gmail.com hona zaroori hai.');
-      return;
-    }
-
-    if (currentUser) {
-      try {
-        await syncUserProfileToFirestore(gUser, {
-          fullName: currentUser.fullName,
-          email: currentUser.email,
-          contactNumber: currentUser.contactNumber,
-          address: currentUser.address,
-          pinCode: FIXED_PIN_CODE,
-        });
-        setSuccessMsg(`Firebase Cloud Sync connected (${gEmail})!`);
-      } catch (err: any) {
-        setErrorMsg(err?.message || 'Could not sync profile to Firebase.');
-      }
-      return;
-    }
-
-    // Not logged into cafe profile yet: check local accounts or Firestore
-    const existingLocal = getRegisteredUsers().find(
-      (u) => u.email.toLowerCase() === gEmail
-    );
-    if (existingLocal) {
-      saveCurrentUser(existingLocal);
-      syncUserProfileToFirestore(gUser, existingLocal).catch(() => {});
-      setSuccessMsg(`Google & Cafe Profile connected (${gEmail})!`);
-      setTimeout(() => onAuthSuccess(existingLocal), 400);
-      return;
-    }
-
+    setIsSubmittingAuth(true);
     try {
-      const fsProfile = await fetchUserProfileFromFirestore(gUser);
-      if (fsProfile && fsProfile.contactNumber && fsProfile.address) {
-        setAuthMode('signup');
-        setSignUpData((prev) => ({
-          ...prev,
-          fullName: fsProfile.fullName || gUser.displayName || '',
-          email: gEmail,
-          contactNumber: extractIndianTenDigits(fsProfile.contactNumber),
-          address: fsProfile.address,
-          pinCode: FIXED_PIN_CODE,
-        }));
-        setVerifiedEmail(gEmail);
-        setOtpSentToEmail(gEmail);
-        setSuccessMsg('Google & Firestore details load ho gaye! 5-digit password set karke Sign In karein.');
+      const res = await updateUserProfile(currentUser.id, {
+        ...editData,
+        email: normalizedEmail,
+        contactNumber: phoneCheck.formatted,
+        pinCode: FIXED_PIN_CODE,
+        password: editData.password.trim() || undefined,
+      });
+      if (!res.success || !res.user) {
+        setErrorMsg(res.error || 'Failed to update profile.');
         return;
       }
-    } catch {
-      // continue to prefill sign up
-    }
 
-    setAuthMode('signup');
-    setSignUpData((prev) => ({
-      ...prev,
-      fullName: gUser.displayName || prev.fullName,
-      email: gEmail,
-      pinCode: FIXED_PIN_CODE,
-    }));
-    setVerifiedEmail(gEmail);
-    setOtpSentToEmail(gEmail);
-    setSuccessMsg(`Google verified (${gEmail})! Ab +91 mobile, address aur 5-digit password bharein.`);
+      setSuccessMsg('Profile updated in MongoDB successfully!');
+      setIsEditing(false);
+      onAuthSuccess(res.user);
+    } finally {
+      setIsSubmittingAuth(false);
+    }
   };
 
   const handleLogout = () => {
@@ -620,58 +496,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       <span>Log Out</span>
                     </button>
                   </div>
-
-                  {/* Firebase Cloud Sync Bar */}
-                  <div
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs ${
-                      firebaseUser?.emailVerified
-                        ? 'bg-emerald-50/70 border-emerald-200'
-                        : 'bg-stone-50 border-stone-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Cloud
-                        className={`w-4 h-4 shrink-0 ${
-                          firebaseUser?.emailVerified ? 'text-emerald-600' : 'text-stone-500'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <p className="font-bold text-stone-900 text-[11px]">
-                          {firebaseUser?.emailVerified
-                            ? 'Firebase Cloud Sync Active'
-                            : 'Firebase Cloud Sync'}
-                        </p>
-                        <p className="text-[10px] text-stone-500 truncate">
-                          {firebaseUser?.emailVerified
-                            ? firebaseUser.email
-                            : 'Orders ko Firestore me save aur live track karne ke liye connect karein'}
-                        </p>
-                      </div>
-                    </div>
-
-                    {firebaseUser?.emailVerified ? (
-                      <button
-                        type="button"
-                        onClick={signOutFirebase}
-                        className="px-2.5 py-1.5 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 text-stone-700 text-[11px] font-semibold shrink-0 cursor-pointer"
-                      >
-                        Disconnect
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleGoogleSync}
-                        disabled={firebaseLoading}
-                        className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-60 flex items-center gap-1"
-                      >
-                        <LogIn className="w-3 h-3" />
-                        <span>{firebaseLoading ? 'Connecting...' : 'Connect'}</span>
-                      </button>
-                    )}
-                  </div>
-                  {firebaseError && (
-                    <p className="text-[11px] font-semibold text-rose-600">{firebaseError}</p>
-                  )}
 
                   {/* Dynamic Profile-Scoped Live Order Status Section */}
                   <div className="pt-3 border-t border-stone-200 space-y-2.5">
@@ -888,12 +712,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                     <div>
                       <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 mb-1">
-                        5-Digit Password
+                        New 5-Digit Password (Optional)
                       </label>
                       <input
                         type="password"
                         maxLength={5}
                         inputMode="numeric"
+                        placeholder="Keep current"
                         value={editData.password}
                         onChange={(e) =>
                           setEditData({
@@ -901,7 +726,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             password: e.target.value.replace(/\D/g, '').slice(0, 5),
                           })
                         }
-                        required
                         className="w-full px-3 py-2 rounded-xl bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-900 dark:text-stone-100 text-xs font-medium focus:bg-white dark:focus:bg-stone-850 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500"
                       />
                     </div>
@@ -910,9 +734,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <div className="flex items-center gap-2 pt-2">
                     <button
                       type="submit"
-                      className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition-colors cursor-pointer shadow-xs"
+                      disabled={isSubmittingAuth}
+                      className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold text-xs transition-colors cursor-pointer shadow-xs"
                     >
-                      Save Changes
+                      {isSubmittingAuth ? 'Saving...' : 'Save Changes'}
                     </button>
                     <button
                       type="button"
@@ -928,29 +753,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           ) : (
             /* Not Logged In: Auth Tabs (Login | Sign Up) */
             <div>
-              {/* One-Tap Google Sign-In for Firebase Cloud Sync */}
-              <div className="mb-3.5">
-                <button
-                  type="button"
-                  onClick={handleGoogleSync}
-                  disabled={firebaseLoading}
-                  className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-stone-50 border border-stone-200 text-stone-800 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-2xs disabled:opacity-60"
-                >
-                  <Cloud className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>
-                    {firebaseLoading
-                      ? 'Connecting Google...'
-                      : firebaseUser?.emailVerified
-                      ? `Synced with ${firebaseUser.email}`
-                      : 'Continue with Google (Firebase Sync)'}
-                  </span>
-                </button>
-                {firebaseError && (
-                  <p className="text-[11px] font-semibold text-rose-600 mt-1 text-center">
-                    {firebaseError}
-                  </p>
-                )}
-              </div>
 
               {/* Tab Selector */}
               <div className="flex rounded-xl bg-stone-100 p-1 mb-4">
@@ -1049,9 +851,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                   <button
                     type="submit"
-                    className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md active:scale-98 mt-2"
+                    disabled={isSubmittingAuth}
+                    className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md active:scale-98 mt-2"
                   >
-                    Log In
+                    {isSubmittingAuth ? 'Logging In...' : 'Log In'}
                   </button>
 
                   <p className="text-center text-xs text-stone-500 pt-2">
@@ -1336,10 +1139,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                   <button
                     type="submit"
-                    disabled={isSendingOtp || isVerifyingOtp}
+                    disabled={isSendingOtp || isVerifyingOtp || isSubmittingAuth}
                     className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-70 text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md active:scale-98 mt-1"
                   >
-                    {verifiedEmail === signUpData.email.trim().toLowerCase() && verifiedEmail
+                    {isSubmittingAuth
+                      ? 'Saving to MongoDB...'
+                      : verifiedEmail === signUpData.email.trim().toLowerCase() && verifiedEmail
                       ? 'Create Account & Sign In'
                       : otpSentToEmail === signUpData.email.trim().toLowerCase() && otpSentToEmail
                       ? 'Verify 3-Digit OTP & Create Account'

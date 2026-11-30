@@ -13,10 +13,77 @@ import {
 } from './firestoreOrdersService';
 
 const CAFE_ORDERS_STORAGE_KEY = 'friends4ever_cafe_orders_v1';
+const DELETED_ORDERS_TOMBSTONE_KEY = 'friends4ever_deleted_cafe_orders_v1';
 export const CAFE_ORDERS_UPDATED_EVENT = 'cafe-orders-updated';
+
+interface DeletedOrdersTombstone {
+  clearedAllAt: number;
+  deletedIds: Record<string, number>;
+}
+
+function loadDeletedTombstone(): DeletedOrdersTombstone {
+  try {
+    const raw = localStorage.getItem(DELETED_ORDERS_TOMBSTONE_KEY);
+    if (!raw) return { clearedAllAt: 0, deletedIds: {} };
+    const parsed = JSON.parse(raw);
+    return {
+      clearedAllAt: Number(parsed?.clearedAllAt) || 0,
+      deletedIds:
+        parsed?.deletedIds && typeof parsed.deletedIds === 'object' ? parsed.deletedIds : {},
+    };
+  } catch {
+    return { clearedAllAt: 0, deletedIds: {} };
+  }
+}
+
+function saveDeletedTombstone(data: DeletedOrdersTombstone): void {
+  try {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const prunedIds: Record<string, number> = {};
+    for (const [id, ts] of Object.entries(data.deletedIds)) {
+      if (Number(ts) > cutoff) prunedIds[id] = Number(ts);
+    }
+    localStorage.setItem(
+      DELETED_ORDERS_TOMBSTONE_KEY,
+      JSON.stringify({ clearedAllAt: data.clearedAllAt || 0, deletedIds: prunedIds })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function recordDeletedOrderIds(ids: string[], clearedAll = false): void {
+  const current = loadDeletedTombstone();
+  const now = Date.now();
+  if (clearedAll) {
+    current.clearedAllAt = now;
+  }
+  for (const id of ids) {
+    if (id) current.deletedIds[id] = now;
+  }
+  saveDeletedTombstone(current);
+}
+
+function isOrderTombstoned(order: CafeAdminOrder, tombstone: DeletedOrdersTombstone): boolean {
+  const deletedAt = tombstone.deletedIds[order.orderId] || 0;
+  const createdMs = new Date(order.createdAt).getTime() || 0;
+  if (deletedAt > 0 && createdMs <= deletedAt) return true;
+  if (tombstone.clearedAllAt > 0 && createdMs <= tombstone.clearedAllAt) return true;
+  return false;
+}
+
+export function emitCafeOrdersUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(CAFE_ORDERS_UPDATED_EVENT));
+  }
+}
 
 export function getTodayDateKey(dateInput?: string | Date): string {
   const d = dateInput ? new Date(dateInput) : new Date();
+  if (isNaN(d.getTime())) {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -33,11 +100,11 @@ export function loadLocalCafeOrders(): CafeAdminOrder[] {
   }
 }
 
-export function saveLocalCafeOrders(orders: CafeAdminOrder[]): void {
+export function saveLocalCafeOrders(orders: CafeAdminOrder[], emitEvent = true): void {
   try {
     localStorage.setItem(CAFE_ORDERS_STORAGE_KEY, JSON.stringify(orders));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent(CAFE_ORDERS_UPDATED_EVENT));
+    if (emitEvent) {
+      emitCafeOrdersUpdated();
     }
   } catch (err) {
     console.warn('Failed to save cafe orders locally:', err);
@@ -201,7 +268,9 @@ export function recordLocalCafeOrder(payload: {
 
 export async function fetchCafeAdminOrders(): Promise<CafeAdminOrder[]> {
   const localOrders = loadLocalCafeOrders();
+  const tombstone = loadDeletedTombstone();
   let serverOrders: CafeAdminOrder[] = [];
+  let serverFetchSucceeded = false;
 
   try {
     const res = await fetch('/api/cafe-orders', { cache: 'no-store' });
@@ -209,15 +278,30 @@ export async function fetchCafeAdminOrders(): Promise<CafeAdminOrder[]> {
       const data = await res.json();
       if (Array.isArray(data?.orders)) {
         serverOrders = data.orders;
+        serverFetchSucceeded = true;
       }
     }
   } catch (err) {
     console.warn('Could not fetch /api/cafe-orders, using local orders:', err);
   }
 
-  const merged = mergeOrdersLists(localOrders, serverOrders);
-  saveLocalCafeOrders(merged);
-  return merged;
+  if (serverFetchSucceeded) {
+    const serverIds = new Set(serverOrders.map((o) => o.orderId));
+    const recentThresholdMs = Date.now() - 2 * 60 * 1000;
+    const recentUnsyncedLocal = localOrders.filter((o) => {
+      if (serverIds.has(o.orderId)) return false;
+      if (isOrderTombstoned(o, tombstone)) return false;
+      const createdMs = new Date(o.createdAt).getTime() || 0;
+      return createdMs > recentThresholdMs;
+    });
+    const cleanServerOrders = serverOrders.filter((o) => !isOrderTombstoned(o, tombstone));
+    const synced = mergeOrdersLists(recentUnsyncedLocal, cleanServerOrders);
+    saveLocalCafeOrders(synced, false);
+    return synced;
+  }
+
+  const cleanLocal = localOrders.filter((o) => !isOrderTombstoned(o, tombstone));
+  return cleanLocal;
 }
 
 export async function fetchCustomerOrders(
@@ -293,7 +377,7 @@ export async function updateCafeOrderStatus(
   const updatedLocal = local.map((o) =>
     o.orderId === orderId ? { ...o, status } : o
   );
-  saveLocalCafeOrders(updatedLocal);
+  saveLocalCafeOrders(updatedLocal, false);
 
   if (isFirebaseAdmin) {
     try {
@@ -314,6 +398,7 @@ export async function updateCafeOrderStatus(
     console.warn('Failed to update order status on server:', err);
   }
 
+  emitCafeOrdersUpdated();
   return updatedLocal;
 }
 
@@ -330,29 +415,36 @@ export async function deleteCafeOrder(
     }
   }
 
+  recordDeletedOrderIds([orderId], false);
   const local = loadLocalCafeOrders();
   const updatedLocal = local.filter((o) => o.orderId !== orderId);
-  saveLocalCafeOrders(updatedLocal);
+  saveLocalCafeOrders(updatedLocal, false);
 
   try {
-    await fetch(`/api/cafe-orders/${encodeURIComponent(orderId)}`, {
+    const res = await fetch(`/api/cafe-orders/${encodeURIComponent(orderId)}`, {
       method: 'DELETE',
     });
+    if (!res.ok) {
+      throw new Error(`Server delete failed (${res.status})`);
+    }
   } catch (err) {
     console.warn('Failed to delete order from server:', err);
   }
 
+  emitCafeOrdersUpdated();
   return updatedLocal;
 }
 
 export async function clearCafeOrdersStorage(
-  scope: 'all' | 'today',
-  todayKey: string,
+  scope: 'all' | 'today' | 'date',
+  dateKey: string,
   isFirebaseAdmin = false
 ): Promise<CafeAdminOrder[]> {
+  const isSingleDate = scope === 'today' || scope === 'date';
+
   if (isFirebaseAdmin) {
     try {
-      await clearCafeOrdersFromFirestore(scope === 'today' ? todayKey : undefined);
+      await clearCafeOrdersFromFirestore(isSingleDate ? dateKey : undefined);
     } catch (err) {
       console.warn('Failed to clear orders from Firestore:', err);
       throw err;
@@ -360,19 +452,30 @@ export async function clearCafeOrdersStorage(
   }
 
   const local = loadLocalCafeOrders();
-  const updatedLocal =
-    scope === 'today' ? local.filter((o) => o.dateKey !== todayKey) : [];
-  saveLocalCafeOrders(updatedLocal);
+  const matchesTargetDate = (order: CafeAdminOrder) =>
+    order.dateKey === dateKey || getTodayDateKey(order.createdAt) === dateKey;
+
+  const removedIds = (isSingleDate ? local.filter(matchesTargetDate) : local).map(
+    (o) => o.orderId
+  );
+  recordDeletedOrderIds(removedIds, !isSingleDate);
+
+  const updatedLocal = isSingleDate ? local.filter((o) => !matchesTargetDate(o)) : [];
+  saveLocalCafeOrders(updatedLocal, false);
 
   try {
-    const queryStr = scope === 'today' ? `?dateKey=${encodeURIComponent(todayKey)}` : '';
-    await fetch(`/api/cafe-orders${queryStr}`, {
+    const queryStr = isSingleDate ? `?dateKey=${encodeURIComponent(dateKey)}` : '';
+    const res = await fetch(`/api/cafe-orders${queryStr}`, {
       method: 'DELETE',
     });
+    if (!res.ok) {
+      throw new Error(`Server clear failed (${res.status})`);
+    }
   } catch (err) {
     console.warn('Failed to clear orders on server:', err);
   }
 
+  emitCafeOrdersUpdated();
   return updatedLocal;
 }
 

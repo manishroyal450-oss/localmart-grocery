@@ -12,29 +12,26 @@ export interface VariantOption {
  */
 export function getAvailableVariants(item: MenuItem): VariantOption[] {
   const variants: VariantOption[] = [];
+  const isValidNum = (val: unknown) =>
+    val !== null && val !== undefined && String(val).trim() !== '' && !isNaN(Number(val)) && Number(val) > 0;
 
-  // 1. Pizza / Beverage sizes
-  if (item.regularPrice && !isNaN(Number(item.regularPrice))) {
+  if (isValidNum(item.halfPrice)) {
+    variants.push({ label: 'Half', price: Number(item.halfPrice) });
+  }
+  if (isValidNum(item.regularPrice)) {
     variants.push({ label: 'Regular', price: Number(item.regularPrice) });
   }
-  if (item.mediumPrice && !isNaN(Number(item.mediumPrice))) {
+  if (isValidNum(item.mediumPrice)) {
     variants.push({ label: 'Medium', price: Number(item.mediumPrice) });
   }
-  if (item.largePrice && !isNaN(Number(item.largePrice))) {
+  if (isValidNum(item.fullPrice)) {
+    variants.push({ label: 'Full', price: Number(item.fullPrice) });
+  }
+  if (isValidNum(item.largePrice)) {
     variants.push({ label: 'Large', price: Number(item.largePrice) });
   }
 
-  // 2. Half / Full portions
-  if (variants.length === 0) {
-    if (item.halfPrice && !isNaN(Number(item.halfPrice))) {
-      variants.push({ label: 'Half', price: Number(item.halfPrice) });
-    }
-    if (item.fullPrice && !isNaN(Number(item.fullPrice))) {
-      variants.push({ label: 'Full', price: Number(item.fullPrice) });
-    }
-  }
-
-  // 3. Fallback to standard price or price
+  // Fallback to standard price or price
   if (variants.length === 0) {
     const p = Number(item.standardPrice || item.price || 0);
     variants.push({ label: 'Standard', price: p > 0 ? p : 99 });

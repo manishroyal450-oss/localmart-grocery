@@ -5,16 +5,54 @@ export interface UserProfile {
   contactNumber: string;
   address: string;
   pinCode: string;
-  password: string; // 5-digit password
+  emailVerified?: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
-const USERS_STORAGE_KEY = 'friends4ever_registered_users_v1';
+const LEGACY_USERS_STORAGE_KEY = 'friends4ever_registered_users_v1';
 const CURRENT_USER_STORAGE_KEY = 'friends4ever_active_user_v1';
+export const USER_PROFILES_UPDATED_EVENT = 'user-profiles-updated';
+
+let inMemoryAuthToken: string | null = null;
 
 export const FIXED_PIN_CODE = '246725';
 export const GMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@gmail\.com$/;
 export const INDIA_COUNTRY_CODE = '+91';
+
+function sanitizePublicUser(user: any): UserProfile | null {
+  if (!user || typeof user !== 'object' || !user.id || !user.email) return null;
+  return {
+    id: String(user.id),
+    fullName: String(user.fullName || 'Guest'),
+    email: String(user.email).trim().toLowerCase(),
+    contactNumber: String(user.contactNumber || ''),
+    address: String(user.address || ''),
+    pinCode: String(user.pinCode || FIXED_PIN_CODE),
+    emailVerified: Boolean(user.emailVerified),
+    createdAt: String(user.createdAt || new Date().toISOString()),
+    updatedAt: user.updatedAt ? String(user.updatedAt) : undefined,
+  };
+}
+
+function buildAuthHeaders(includeJson = true): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (inMemoryAuthToken) {
+    headers['Authorization'] = `Bearer ${inMemoryAuthToken}`;
+  }
+  return headers;
+}
+
+function emitUserProfilesUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(USER_PROFILES_UPDATED_EVENT));
+  }
+}
 
 export function extractIndianTenDigits(input: string): string {
   const trimmed = (input || '').trim();
@@ -103,20 +141,17 @@ export function parseIndianContactNumber(input: string): {
   };
 }
 
-export function getRegisteredUsers(): UserProfile[] {
-  try {
-    const raw = localStorage.getItem(USERS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    console.error('Failed to parse registered users:', e);
-    return [];
-  }
-}
-
 export function getCurrentUser(): UserProfile | null {
   try {
+    localStorage.removeItem(LEGACY_USERS_STORAGE_KEY);
     const raw = localStorage.getItem(CURRENT_USER_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const sanitized = sanitizePublicUser(JSON.parse(raw));
+    if (!sanitized) {
+      localStorage.removeItem(CURRENT_USER_STORAGE_KEY);
+      return null;
+    }
+    return sanitized;
   } catch (e) {
     console.error('Failed to parse current user:', e);
     return null;
@@ -125,8 +160,10 @@ export function getCurrentUser(): UserProfile | null {
 
 export function saveCurrentUser(user: UserProfile | null): void {
   try {
-    if (user) {
-      localStorage.setItem(CURRENT_USER_STORAGE_KEY, JSON.stringify(user));
+    localStorage.removeItem(LEGACY_USERS_STORAGE_KEY);
+    const sanitized = sanitizePublicUser(user);
+    if (sanitized) {
+      localStorage.setItem(CURRENT_USER_STORAGE_KEY, JSON.stringify(sanitized));
     } else {
       localStorage.removeItem(CURRENT_USER_STORAGE_KEY);
     }
@@ -135,20 +172,48 @@ export function saveCurrentUser(user: UserProfile | null): void {
   }
 }
 
-export function registerUser(data: {
+export async function refreshCurrentUserFromServer(): Promise<UserProfile | null> {
+  try {
+    const res = await fetch('/api/auth/me', {
+      method: 'GET',
+      credentials: 'include',
+      headers: buildAuthHeaders(false),
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      if (res.status === 404) {
+        inMemoryAuthToken = null;
+        saveCurrentUser(null);
+        return null;
+      }
+      return getCurrentUser();
+    }
+    const data = await res.json();
+    if (data?.token) {
+      inMemoryAuthToken = String(data.token);
+    }
+    const sanitized = sanitizePublicUser(data?.user);
+    if (sanitized) {
+      saveCurrentUser(sanitized);
+      return sanitized;
+    }
+    return getCurrentUser();
+  } catch {
+    return getCurrentUser();
+  }
+}
+
+export async function registerUser(data: {
   fullName: string;
   email: string;
   contactNumber: string;
   address: string;
   pinCode: string;
   password: string;
-}): { success: boolean; user?: UserProfile; error?: string } {
-  const users = getRegisteredUsers();
-
+}): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
   const normalizedEmail = data.email.trim().toLowerCase();
   const trimmedPassword = data.password.trim();
 
-  // Validation
   if (!data.fullName.trim()) {
     return { success: false, error: 'Please enter your Full Name.' };
   }
@@ -172,44 +237,50 @@ export function registerUser(data: {
       error: `Pin Code is fixed to ${FIXED_PIN_CODE} only.`,
     };
   }
-  // 5 digit password rule
   if (!/^\d{5}$/.test(trimmedPassword)) {
     return { success: false, error: 'Password must be exactly 5 digits (e.g. 12345).' };
   }
 
-  // Check if email is already registered
-  const existingUser = users.find((u) => u.email.toLowerCase() === normalizedEmail);
-  if (existingUser) {
-    return { success: false, error: 'This email is already registered. Please log in instead.' };
-  }
-
-  const newUser: UserProfile = {
-    id: `user_${Date.now()}`,
-    fullName: data.fullName.trim(),
-    email: normalizedEmail,
-    contactNumber: phoneCheck.formatted,
-    address: data.address.trim(),
-    pinCode: FIXED_PIN_CODE,
-    password: trimmedPassword,
-    createdAt: new Date().toISOString(),
-  };
-
-  users.push(newUser);
   try {
-    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
-  } catch (e) {
-    console.error('Error saving users to storage', e);
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({
+        fullName: data.fullName.trim(),
+        email: normalizedEmail,
+        contactNumber: phoneCheck.formatted,
+        address: data.address.trim(),
+        pinCode: FIXED_PIN_CODE,
+        password: trimmedPassword,
+      }),
+    });
+    const payload = await res.json();
+    if (!res.ok || !payload?.success) {
+      return { success: false, error: payload?.error || 'Sign up failed. Please try again.' };
+    }
+    if (payload.token) {
+      inMemoryAuthToken = String(payload.token);
+    }
+    const newUser = sanitizePublicUser(payload.user);
+    if (!newUser) {
+      return { success: false, error: 'Invalid profile response from server.' };
+    }
+    saveCurrentUser(newUser);
+    emitUserProfilesUpdated();
+    return { success: true, user: newUser };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Unable to connect to MongoDB server for registration.',
+    };
   }
-
-  saveCurrentUser(newUser);
-  return { success: true, user: newUser };
 }
 
-export function loginUser(
+export async function loginUser(
   email: string,
   password: string
-): { success: boolean; user?: UserProfile; error?: string } {
-  const users = getRegisteredUsers();
+): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
   const normalizedEmail = email.trim().toLowerCase();
   const trimmedPassword = password.trim();
 
@@ -223,36 +294,41 @@ export function loginUser(
     return { success: false, error: 'Password must be exactly 5 digits.' };
   }
 
-  const user = users.find(
-    (u) => u.email.toLowerCase() === normalizedEmail && u.password === trimmedPassword
-  );
-
-  if (!user) {
-    // Check if email exists to give friendly guidance
-    const emailExists = users.some((u) => u.email.toLowerCase() === normalizedEmail);
-    if (emailExists) {
-      return { success: false, error: 'Incorrect 5-digit password. Please try again.' };
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({ email: normalizedEmail, password: trimmedPassword }),
+    });
+    const payload = await res.json();
+    if (!res.ok || !payload?.success) {
+      return {
+        success: false,
+        error: payload?.error || 'Login failed. Please check your email and 5-digit password.',
+      };
     }
+    if (payload.token) {
+      inMemoryAuthToken = String(payload.token);
+    }
+    const user = sanitizePublicUser(payload.user);
+    if (!user) {
+      return { success: false, error: 'Invalid user profile response.' };
+    }
+    saveCurrentUser(user);
+    return { success: true, user };
+  } catch (err: any) {
     return {
       success: false,
-      error: 'No account found with this email. Please sign up first.',
+      error: err?.message || 'Unable to connect to server for login.',
     };
   }
-
-  saveCurrentUser(user);
-  return { success: true, user };
 }
 
-export function updateUserProfile(
+export async function updateUserProfile(
   userId: string,
-  updates: Partial<Omit<UserProfile, 'id' | 'createdAt'>>
-): { success: boolean; user?: UserProfile; error?: string } {
-  const users = getRegisteredUsers();
-  const index = users.findIndex((u) => u.id === userId);
-  if (index === -1) {
-    return { success: false, error: 'User not found.' };
-  }
-
+  updates: Partial<Omit<UserProfile, 'id' | 'createdAt'>> & { password?: string }
+): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
   if (updates.email !== undefined) {
     const normalizedEditEmail = updates.email.trim().toLowerCase();
     if (!GMAIL_REGEX.test(normalizedEditEmail)) {
@@ -263,7 +339,7 @@ export function updateUserProfile(
     }
   }
 
-  let formattedContact = users[index].contactNumber;
+  let formattedContact = updates.contactNumber;
   if (updates.contactNumber !== undefined) {
     const phoneCheck = parseIndianContactNumber(updates.contactNumber);
     if (!phoneCheck.valid) {
@@ -279,27 +355,85 @@ export function updateUserProfile(
     return { success: false, error: `Pin Code is fixed to ${FIXED_PIN_CODE} only.` };
   }
 
-  if (updates.password && !/^\d{5}$/.test(updates.password.trim())) {
+  const trimmedPassword = updates.password ? updates.password.trim() : '';
+  if (trimmedPassword && !/^\d{5}$/.test(trimmedPassword)) {
     return { success: false, error: 'New password must be exactly 5 digits.' };
   }
 
-  const updatedUser: UserProfile = {
-    ...users[index],
-    ...updates,
-    email: updates.email ? updates.email.trim().toLowerCase() : users[index].email,
-    contactNumber: formattedContact,
-    pinCode: FIXED_PIN_CODE,
-  };
+  try {
+    const res = await fetch('/api/auth/profile', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({
+        userId,
+        fullName: updates.fullName?.trim(),
+        email: updates.email?.trim().toLowerCase(),
+        contactNumber: formattedContact,
+        address: updates.address?.trim(),
+        pinCode: FIXED_PIN_CODE,
+        password: trimmedPassword || undefined,
+      }),
+    });
+    const payload = await res.json();
+    if (!res.ok || !payload?.success) {
+      return { success: false, error: payload?.error || 'Failed to update profile.' };
+    }
+    if (payload.token) {
+      inMemoryAuthToken = String(payload.token);
+    }
+    const updatedUser = sanitizePublicUser(payload.user);
+    if (!updatedUser) {
+      return { success: false, error: 'Invalid profile update response.' };
+    }
+    saveCurrentUser(updatedUser);
+    emitUserProfilesUpdated();
+    return { success: true, user: updatedUser };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Unable to update profile on MongoDB.',
+    };
+  }
+}
 
-  users[index] = updatedUser;
-  localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
-  saveCurrentUser(updatedUser);
+export async function fetchAdminUserProfiles(): Promise<UserProfile[]> {
+  try {
+    const res = await fetch('/api/admin/user-profiles', { cache: 'no-store' });
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!Array.isArray(data?.profiles)) return [];
+    return data.profiles
+      .map(sanitizePublicUser)
+      .filter((u: UserProfile | null): u is UserProfile => Boolean(u));
+  } catch (err) {
+    console.warn('Failed to fetch admin user profiles:', err);
+    return [];
+  }
+}
 
-  return { success: true, user: updatedUser };
+export async function deleteAdminUserProfile(userId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/admin/user-profiles/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) return false;
+    emitUserProfilesUpdated();
+    return true;
+  } catch (err) {
+    console.warn('Failed to delete admin user profile:', err);
+    return false;
+  }
 }
 
 export function logoutUser(): void {
+  inMemoryAuthToken = null;
   saveCurrentUser(null);
+  fetch('/api/auth/logout', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildAuthHeaders(false),
+  }).catch(() => {});
 }
 
 export async function sendEmailOtp(

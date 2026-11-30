@@ -244,22 +244,23 @@ export async function fetchMenuData(): Promise<{
   let fromCache = false;
 
   try {
-    // 1. First attempt: Direct fetch to Google Visualization endpoint
+    // 1. First attempt: Local server proxy (/api/menu) with TTL cache & 429 cooldown protection
     try {
+      const proxyRes = await fetch('/api/menu');
+      if (proxyRes.ok) {
+        rawText = await proxyRes.text();
+        fromCache = proxyRes.headers.get('X-Menu-Cache') === 'fallback' || proxyRes.headers.get('X-Menu-Cache') === 'rate-limit-fallback';
+      } else {
+        throw new Error(`Proxy status: ${proxyRes.status}`);
+      }
+    } catch (proxyErr) {
+      // 2. Second attempt: Direct fetch to Google Visualization endpoint
+      console.warn('Server /api/menu proxy unavailable, trying direct Google Sheet...', proxyErr);
       const response = await fetch(GOOGLE_SHEET_ENDPOINT, { cache: 'no-cache' });
       if (response.ok) {
         rawText = await response.text();
       } else {
-        throw new Error(`Google API status: ${response.status}`);
-      }
-    } catch (directErr) {
-      // 2. Second attempt: Local server proxy (/api/menu)
-      console.warn('Direct Google Sheet fetch encountered an error, trying /api/menu proxy...', directErr);
-      const proxyRes = await fetch('/api/menu');
-      if (proxyRes.ok) {
-        rawText = await proxyRes.text();
-      } else {
-        throw new Error('Both direct and proxy fetch failed.');
+        throw new Error(`Both proxy and direct fetch failed (${response.status}).`);
       }
     }
 
@@ -283,7 +284,7 @@ export async function fetchMenuData(): Promise<{
       // localStorage may be unavailable in some iframe configurations
     }
 
-    return { items, timestamp, fromCache: false, deliveryInfo, tables };
+    return { items, timestamp, fromCache, deliveryInfo, tables };
   } catch (error) {
     // 3. Fallback: Check localStorage cache
     try {

@@ -25,16 +25,26 @@ import {
   getItemBasePrice,
   getCartItemId,
 } from './services/cartService';
-import { UserProfile, getCurrentUser } from './services/authService';
+import { UserProfile, getCurrentUser, refreshCurrentUserFromServer } from './services/authService';
 import { SearchX, ArrowUp, Play, Flame, Zap, CheckCircle2, LayoutGrid } from 'lucide-react';
 import {
   syncOrderToGoogleSheet,
   buildWhatsAppOrderMessage,
   CAFE_WHATSAPP_PHONE,
 } from './services/googleAppsScriptService';
+import {
+  CustomMenuItemRecord,
+  CUSTOM_MENU_UPDATED_EVENT,
+  fetchCustomMenuItems,
+  loadLocalCustomMenuItems,
+  mergeSheetAndCustomMenuItems,
+} from './services/customMenuService';
 
 export const App: React.FC = () => {
-  const [items, setItems] = useState<MenuItem[]>([]);
+  const [sheetItems, setSheetItems] = useState<MenuItem[]>([]);
+  const [customMenuItems, setCustomMenuItems] = useState<CustomMenuItemRecord[]>(
+    () => loadLocalCustomMenuItems()
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -45,6 +55,14 @@ export const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => getCurrentUser());
   const [isProfileOpen, setIsProfileOpen] = useState<boolean>(false);
   const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    refreshCurrentUserFromServer().then((serverUser) => {
+      if (serverUser) {
+        setCurrentUser(serverUser);
+      }
+    });
+  }, []);
 
   // Cart State & Cart Drawer
   const [cartItems, setCartItems] = useState<CafeCartItem[]>(() => loadCartFromStorage());
@@ -93,7 +111,12 @@ export const App: React.FC = () => {
     [cartItems]
   );
 
-  // Fetch menu data from Google Sheet
+  const items = useMemo(
+    () => mergeSheetAndCustomMenuItems(sheetItems, customMenuItems),
+    [sheetItems, customMenuItems]
+  );
+
+  // Fetch menu data from Google Sheet + custom menu items (MongoDB)
   const loadMenu = useCallback(async (isManualRefresh = false) => {
     if (isManualRefresh) {
       setIsRefreshing(true);
@@ -103,8 +126,12 @@ export const App: React.FC = () => {
     setError(null);
 
     try {
-      const result = await fetchMenuData();
-      setItems(result.items);
+      const [result, customLoaded] = await Promise.all([
+        fetchMenuData(),
+        fetchCustomMenuItems(),
+      ]);
+      setSheetItems(result.items);
+      setCustomMenuItems(customLoaded);
       setLastSyncedTime(result.timestamp);
       setFromCache(result.fromCache);
       if (result.deliveryInfo) {
@@ -125,6 +152,20 @@ export const App: React.FC = () => {
   useEffect(() => {
     loadMenu();
   }, [loadMenu]);
+
+  // Listen for custom menu updates (from Owner Excel Panel / MongoDB or other tabs)
+  useEffect(() => {
+    const syncCustom = () => {
+      fetchCustomMenuItems().then(setCustomMenuItems).catch(() => {});
+    };
+    syncCustom();
+    window.addEventListener(CUSTOM_MENU_UPDATED_EVENT, syncCustom);
+    window.addEventListener('storage', syncCustom);
+    return () => {
+      window.removeEventListener(CUSTOM_MENU_UPDATED_EVENT, syncCustom);
+      window.removeEventListener('storage', syncCustom);
+    };
+  }, []);
 
   // Track scroll position for "Back to top" button
   useEffect(() => {
@@ -494,7 +535,7 @@ export const App: React.FC = () => {
       </div>
 
       {/* 3. Circular Category Bar (Side-scrollable circular dish avatars with active indicator) */}
-      {!loading && !error && items.length > 0 && (
+      {!loading && items.length > 0 && (
         <CircularCategoryBar
           categories={categories}
           selectedCategory={selectedCategory}
@@ -506,7 +547,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Quick Filter Toolbar */}
-      {!loading && !error && items.length > 0 && (
+      {!loading && items.length > 0 && (
         <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 mt-3 overflow-hidden">
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 w-full min-w-0">
             <button
@@ -574,7 +615,7 @@ export const App: React.FC = () => {
         {loading && <MenuSkeleton />}
 
         {/* Error State */}
-        {!loading && error && (
+        {!loading && error && items.length === 0 && (
           <ErrorAlert
             message={error}
             onRetry={() => loadMenu(false)}
@@ -583,7 +624,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Recommended Horizontal Showcase */}
-        {!loading && !error && !searchQuery && selectedCategory === 'All' && activeFilter === 'all' && spotlightItems.length > 0 && (
+        {!loading && items.length > 0 && !searchQuery && selectedCategory === 'All' && activeFilter === 'all' && spotlightItems.length > 0 && (
           <HorizontalDishesRow
             title="Recommended For You"
             subtitle="Chef specials, offers & dishes with video reels"
@@ -597,7 +638,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Empty State */}
-        {!loading && !error && filteredItems.length === 0 && (
+        {!loading && (!error || items.length > 0) && filteredItems.length === 0 && (
           <div className="text-center py-16 px-4 bg-white border border-stone-200 rounded-2xl max-w-md mx-auto shadow-2xs my-8">
             <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4 border border-rose-100">
               <SearchX className="w-7 h-7" />
@@ -632,7 +673,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Categorized Menu Feed or Filtered Grid */}
-        {!loading && !error && filteredItems.length > 0 && (
+        {!loading && filteredItems.length > 0 && (
           <div className="my-5">
             {groupedItems ? (
               <div className="space-y-10">

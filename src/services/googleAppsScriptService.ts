@@ -1,9 +1,7 @@
 // Service for syncing orders, deducting stock, and adding amounts in Google Sheet / Excel
 // via Google Apps Script Web App Endpoint
 
-import { recordLocalCafeOrder, markOrderSyncedToFirestore } from './cafeOrderAdminService';
-import { auth } from '../firebase';
-import { saveCafeOrderToFirestore } from './firestoreOrdersService';
+import { getTodayDateKey, recordLocalCafeOrder } from './cafeOrderAdminService';
 
 export const GOOGLE_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbxHl-grnqg64pbYukq0WnDK73opMdgZ8n1WP7bxcdx7xO0NXJBw7jJPSX_aEnQtfFGLqA/exec';
@@ -68,10 +66,9 @@ export async function syncOrderToGoogleSheet(
   setTimeout(() => syncedOrderIds.delete(orderId), 120000);
 
   // Immediately record order in local Admin Store so Admin Panel & Customer Profile update in real time
-  const recordedOrder = recordLocalCafeOrder({
+  recordLocalCafeOrder({
     bill_no: orderId,
     user_id: order.user_id,
-    firebase_uid: auth.currentUser?.uid,
     customer_email: order.customer_email,
     customer_name: order.customer_name,
     customer_phone: order.customer_phone,
@@ -83,18 +80,6 @@ export async function syncOrderToGoogleSheet(
     notes: order.notes,
     items: order.items,
   });
-
-  if (auth.currentUser?.emailVerified) {
-    saveCafeOrderToFirestore(recordedOrder, auth.currentUser)
-      .then((fbRes) => {
-        if (fbRes.saved) {
-          markOrderSyncedToFirestore(orderId, auth.currentUser?.uid);
-        }
-      })
-      .catch((fbErr) => {
-        console.warn('[Firestore Order Sync Warning]:', fbErr);
-      });
-  }
 
   // Normalize payload including new Sheet Columns U (coustomer Name), V (itemname), W (price)
   const resolvedCustomerName = (order.customer_name || 'Guest').trim();
@@ -126,7 +111,6 @@ export async function syncOrderToGoogleSheet(
     bill_no: orderId,
     order_id: orderId,
     user_id: order.user_id || '',
-    firebase_uid: auth.currentUser?.uid || '',
     customer_email: (order.customer_email || '').trim().toLowerCase(),
     customer_name: resolvedCustomerName,
     coustomer_name: resolvedCustomerName,
@@ -143,6 +127,7 @@ export async function syncOrderToGoogleSheet(
     grandtotal: order.grandtotal,
     notes: order.notes || '',
     timestamp: new Date().toISOString(),
+    date_key: getTodayDateKey(),
     items: normalizedItems,
     // Direct row mapping for Columns U, V, W
     order_log_rows: normalizedItems.map((item) => ({

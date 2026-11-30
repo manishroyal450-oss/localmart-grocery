@@ -39,10 +39,7 @@ import {
   CAFE_ORDERS_UPDATED_EVENT,
   fetchCustomerOrders,
   getLocalCustomerOrders,
-  mergeOrdersLists,
 } from '../services/cafeOrderAdminService';
-import { useFirebase } from '../context/FirebaseContext';
-import { subscribeToCustomerOrdersFirestore } from '../services/firestoreOrdersService';
 
 interface CafeCartDrawerProps {
   isOpen: boolean;
@@ -79,49 +76,41 @@ export const CafeCartDrawer: React.FC<CafeCartDrawerProps> = ({
   const [isBillModalOpen, setIsBillModalOpen] = useState<boolean>(false);
   const [activeBillData, setActiveBillData] = useState<BillData | null>(null);
   const [isPlacingOrder, setIsPlacingOrder] = useState<boolean>(false);
-  const { firebaseUser, isAuthReady, firebaseLoading, signInWithGoogle } = useFirebase();
-  const [localCustomerOrders, setLocalCustomerOrders] = useState<CafeAdminOrder[]>([]);
-  const [firestoreOrders, setFirestoreOrders] = useState<CafeAdminOrder[]>([]);
+  const [customerOrders, setCustomerOrders] = useState<CafeAdminOrder[]>([]);
   const [isRefreshingOrders, setIsRefreshingOrders] = useState<boolean>(false);
-
-  const customerOrders = React.useMemo(
-    () => mergeOrdersLists(localCustomerOrders, firestoreOrders),
-    [localCustomerOrders, firestoreOrders]
-  );
 
   const loadCustomerOrders = useCallback(
     async (silent = false) => {
-      if (!currentUser && !firebaseUser?.uid) {
-        setLocalCustomerOrders([]);
+      if (!currentUser) {
+        setCustomerOrders([]);
         return;
       }
       if (!silent) setIsRefreshingOrders(true);
       try {
-        const latest = await fetchCustomerOrders(currentUser, firebaseUser?.uid);
-        setLocalCustomerOrders(latest);
+        const latest = await fetchCustomerOrders(currentUser);
+        setCustomerOrders(latest);
       } finally {
         if (!silent) setIsRefreshingOrders(false);
       }
     },
-    [currentUser, firebaseUser?.uid]
+    [currentUser]
   );
 
-  // Keep customerOrders strictly scoped to active currentUser and updated dynamically
+  // Keep customerOrders strictly scoped to active currentUser and updated dynamically from MongoDB
   useEffect(() => {
     if (!currentUser) {
-      setLocalCustomerOrders([]);
-      setFirestoreOrders([]);
+      setCustomerOrders([]);
       setOrderPlaced(null);
       return;
     }
 
-    setLocalCustomerOrders(getLocalCustomerOrders(currentUser, firebaseUser?.uid));
+    setCustomerOrders(getLocalCustomerOrders(currentUser));
     if (!isOpen) return;
 
     loadCustomerOrders(false);
 
     const handleSync = () => {
-      setLocalCustomerOrders(getLocalCustomerOrders(currentUser, firebaseUser?.uid));
+      setCustomerOrders(getLocalCustomerOrders(currentUser));
       loadCustomerOrders(true);
     };
     window.addEventListener(CAFE_ORDERS_UPDATED_EVENT, handleSync);
@@ -133,27 +122,7 @@ export const CafeCartDrawer: React.FC<CafeCartDrawerProps> = ({
       window.removeEventListener('storage', handleSync);
       window.clearInterval(pollTimer);
     };
-  }, [currentUser, firebaseUser?.uid, isOpen, loadCustomerOrders]);
-
-  // Real-time Firestore listener when customer has Google Firebase connected
-  useEffect(() => {
-    if (!isOpen || !currentUser || !isAuthReady || !firebaseUser?.emailVerified) {
-      if (!firebaseUser?.emailVerified) setFirestoreOrders([]);
-      return;
-    }
-
-    const unsubscribe = subscribeToCustomerOrdersFirestore(
-      firebaseUser.uid,
-      (orders) => {
-        setFirestoreOrders(orders);
-      },
-      (err) => {
-        console.warn('Cart Firestore orders stream warning:', err);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [isOpen, currentUser, isAuthReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
+  }, [currentUser, isOpen, loadCustomerOrders]);
 
   // Mobile touch swipe-to-close gesture handling
   const [dragOffset, setDragOffset] = useState<number>(0);
@@ -647,25 +616,11 @@ export const CafeCartDrawer: React.FC<CafeCartDrawerProps> = ({
                         <span>{currentUser.fullName.split(' ')[0]}&apos;s Live Order Status</span>
                       </h4>
                       <p className="text-[11px] text-stone-500 mt-0.5 flex items-center gap-1">
-                        <Cloud className={`w-3 h-3 ${firebaseUser?.emailVerified ? 'text-emerald-600' : 'text-stone-400'}`} />
-                        <span>
-                          {firebaseUser?.emailVerified
-                            ? 'Firebase Firestore Live Sync Active'
-                            : 'Sirf aapke profile ke orders dikh rahe hain'}
-                        </span>
+                        <Cloud className="w-3 h-3 text-emerald-600" />
+                        <span>Live MongoDB Sync · Sirf aapke profile ke orders</span>
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      {!firebaseUser?.emailVerified && (
-                        <button
-                          type="button"
-                          onClick={signInWithGoogle}
-                          disabled={firebaseLoading}
-                          className="px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold cursor-pointer disabled:opacity-60"
-                        >
-                          {firebaseLoading ? '...' : 'Sync Firebase'}
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => loadCustomerOrders(false)}

@@ -15,6 +15,9 @@ export const SmartPricingBadge: React.FC<SmartPricingBadgeProps> = ({
 }) => {
   const { standardPrice, halfPrice, fullPrice, regularPrice, mediumPrice, largePrice, offer } = item;
 
+  const hasHalfFullMedium = Boolean(
+    (halfPrice || fullPrice) && (mediumPrice || !regularPrice)
+  );
   const hasPizzaSizes = Boolean(regularPrice || mediumPrice || largePrice);
 
   const renderOfferBadge = () => {
@@ -30,6 +33,53 @@ export const SmartPricingBadge: React.FC<SmartPricingBadgeProps> = ({
       </div>
     );
   };
+
+  if (hasHalfFullMedium && (halfPrice || fullPrice)) {
+    const portionOptions = [
+      { key: 'Half', short: 'Half', price: halfPrice },
+      { key: 'Medium', short: 'Med', price: mediumPrice },
+      { key: 'Full', short: 'Full', price: fullPrice },
+    ].filter((opt) => Boolean(opt.price && String(opt.price).trim() !== ''));
+
+    return (
+      <div className="flex flex-col items-start gap-0.5" id={`pricing-halffull-container-${item.id}`}>
+        <div className="flex flex-wrap items-center gap-1.5" id={`pricing-halffull-${item.id}`}>
+          {portionOptions.map((opt) => {
+            const qty = variantQuantities?.[opt.key] || 0;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectVariant?.(opt.key, Number(opt.price));
+                }}
+                title={`Click to add ${opt.key} to cart`}
+                className={`group/btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer active:scale-95 border tabular-nums ${
+                  qty > 0
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-500 ring-1 ring-emerald-400/50'
+                    : 'bg-stone-50 hover:bg-emerald-50/70 text-stone-800 border-stone-200 hover:border-emerald-300'
+                }`}
+              >
+                <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide">
+                  {opt.short}
+                </span>
+                <span className="font-bold">₹{opt.price}</span>
+                {qty > 0 ? (
+                  <span className="ml-0.5 px-1.5 py-0.2 bg-emerald-600 text-white text-[10px] font-bold rounded-full leading-none">
+                    {qty}
+                  </span>
+                ) : (
+                  <Plus className="w-2.5 h-2.5 text-stone-400 group-hover/btn:text-emerald-600 transition-colors" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {renderOfferBadge()}
+      </div>
+    );
+  }
 
   if (hasPizzaSizes) {
     const sizeOptions = [
@@ -74,54 +124,6 @@ export const SmartPricingBadge: React.FC<SmartPricingBadgeProps> = ({
                   </span>
                 ) : (
                   <Plus className="w-2.5 h-2.5 text-stone-400 group-hover/btn:text-rose-600 transition-colors" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-        {renderOfferBadge()}
-      </div>
-    );
-  }
-
-  const hasPortionPricing = Boolean(halfPrice || (fullPrice && !standardPrice));
-
-  if (hasPortionPricing) {
-    const portionOptions = [
-      { key: 'Half', price: halfPrice },
-      { key: 'Full', price: fullPrice },
-    ].filter((opt) => Boolean(opt.price));
-
-    return (
-      <div className="flex flex-col items-start gap-0.5" id={`pricing-halffull-container-${item.id}`}>
-        <div className="flex flex-wrap items-center gap-1.5" id={`pricing-halffull-${item.id}`}>
-          {portionOptions.map((opt) => {
-            const qty = variantQuantities?.[opt.key] || 0;
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectVariant?.(opt.key, Number(opt.price));
-                }}
-                title={`Click to add ${opt.key} portion to cart`}
-                className={`group/btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer active:scale-95 border tabular-nums ${
-                  qty > 0
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-500 ring-1 ring-emerald-400/50'
-                    : 'bg-stone-50 hover:bg-emerald-50/70 text-stone-800 border-stone-200 hover:border-emerald-300'
-                }`}
-              >
-                <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide">
-                  {opt.key}
-                </span>
-                <span className="font-bold">₹{opt.price}</span>
-                {qty > 0 ? (
-                  <span className="ml-0.5 px-1.5 py-0.2 bg-emerald-600 text-white text-[10px] font-bold rounded-full leading-none">
-                    {qty}
-                  </span>
-                ) : (
-                  <Plus className="w-2.5 h-2.5 text-stone-400 group-hover/btn:text-emerald-600 transition-colors" />
                 )}
               </button>
             );
